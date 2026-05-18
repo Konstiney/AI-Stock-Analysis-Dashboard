@@ -4,8 +4,9 @@
 
 ## 🌐 在线访问
 
-- **应用地址**: https://ai-stock-analysis-frontend.onrender.com
-- **API 地址**: https://ai-stock-analysis-api.onrender.com
+- **应用地址**: https://ai-stock-analysis-frontend-ib3w.onrender.com
+- **API 地址**: https://ai-stock-analysis-api-ubax.onrender.com
+- **GitHub**: https://github.com/Konstiney/AI-Stock-Analysis-Dashboard
 
 ---
 
@@ -24,13 +25,14 @@
 
 ## 🛠️ 技术栈
 
-| 层级 | 技术 |
-|------|------|
-| 前端 | React 18 + TypeScript + Vite |
-| 后端 | Node.js + Express |
-| AI | DeepSeek API |
-| 数据库 | Supabase (PostgreSQL) |
-| 部署 | Render.com |
+| 层级 | 技术 | 版本 |
+|------|------|------|
+| 前端 | React + TypeScript + Vite | ^18.0 |
+| 后端 | Node.js + Express | ^20.0 |
+| AI | DeepSeek API | deepseek-chat |
+| 数据源 | 新浪财经 API | 免费版 |
+| 数据库 | Supabase (PostgreSQL) | ^2.0 |
+| 部署 | Render.com | 免费版 |
 
 ---
 
@@ -39,85 +41,128 @@
 ### 强制 JSON 输出的 Prompt
 
 ```javascript
-const prompt = `你是一位专业的股票分析师。请基于以下股票数据进行分析：
+const ANALYSIS_PROMPT = `你是一位专业的股票分析师。请基于以下股票数据进行分析，并严格按JSON格式返回结果。
 
-股票代码：${code}
-股票名称：${name}
-当前价格：${price} 元
-涨跌幅：${changePercent}%
-成交量：${volume}
-
-请严格按照以下JSON格式返回分析结果，不要包含任何其他文字，只返回JSON：
+返回格式必须是以下JSON对象：
 {
-  "summary": "对该股票的详细分析总结，100-150字",
-  "sentiment": "Bullish/Neutral/Bearish 之一",
-  "risk_level": "Low/Medium/High 之一",
-  "reasoning": "给出判断的详细理由，100-150字"
-}`;
+  "summary": "用中文写的1-2句分析总结",
+  "sentiment": "Bullish|Neutral|Bearish",
+  "risk_level": "Low|Medium|High",
+  "reasoning": "用中文写的详细分析理由，解释你的判断依据"
+}
+
+规则：
+- 只返回JSON对象，不要markdown、代码块或额外文字
+- sentiment必须是Bullish、Neutral或Bearish之一
+- risk_level必须是Low、Medium或High之一
+- summary和reasoning必须用中文
+- 不要在JSON外添加任何解释`;
 ```
 
-### JSON 解析容错处理
+### 调用示例
 
 ```javascript
-// 处理 Claude 可能的格式问题（Markdown 包裹、多余字符等）
-const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-if (jsonMatch) {
-  analysisResult = JSON.parse(jsonMatch[0]);
-}
-
-// 验证必填字段
-const requiredFields = ['summary', 'sentiment', 'risk_level', 'reasoning'];
-for (const field of requiredFields) {
-  if (!analysisResult[field]) {
-    throw new Error(`Missing required field: ${field}`);
+const response = await axios.post(
+  'https://api.deepseek.com/chat/completions',
+  {
+    model: 'deepseek-chat',
+    messages: [
+      { role: 'system', content: ANALYSIS_PROMPT },
+      { role: 'user', content: `股票数据:\n${JSON.stringify(stockData)}` }
+    ],
+    temperature: 0.3,
+    max_tokens: 1024
+  },
+  {
+    headers: {
+      'Authorization': `Bearer ${apiKey}`,
+      'Content-Type': 'application/json'
+    }
   }
-}
-
-// 验证枚举值，无效时设置默认值
-const validSentiments = ['Bullish', 'Neutral', 'Bearish'];
-const validRiskLevels = ['Low', 'Medium', 'High'];
-
-if (!validSentiments.includes(analysisResult.sentiment)) {
-  analysisResult.sentiment = 'Neutral';
-}
+);
 ```
 
 ---
 
 ## 🐛 Debug 记录
 
-### 问题 1: CORS 跨域错误
+### Bug 1: 股票名称乱码
 
-**现象**: 前端调用后端 API 时浏览器报错：`Access-Control-Allow-Origin`
+**现象**: 股票名称显示为 "5个乱码字符" (ƽ������)
 
-**解决**:
-```javascript
-const cors = require('cors');
-app.use(cors({
-  origin: process.env.CORS_ORIGIN || '*',
-  methods: ['GET', 'POST'],
-  allowedHeaders: ['Content-Type', 'Authorization']
-}));
-```
+**原因**: 新浪财经 API 返回 GBK 编码，后端直接使用 UTF-8 解码
 
-### 问题 2: 新浪财经 API 返回乱码
-
-**现象**: 股票名称显示为乱码
-
-**原因**: 新浪 API 返回 GBK 编码，需要转码
-
-**解决**:
+**解决** (backend/src/services/sinaStock.js):
 ```javascript
 const iconv = require('iconv-lite');
-const response = await axios.get(url, { responseType: 'arraybuffer' });
-const data = iconv.decode(response.data, 'GBK');
+
+// 使用二进制模式接收数据
+const chunks = [];
+res.on('data', chunk => chunks.push(chunk));
+res.on('end', () => {
+  // 将GBK编码转换为UTF-8
+  const buffer = Buffer.concat(chunks);
+  const data = iconv.decode(buffer, 'GBK');
+  // ... 解析数据
+});
 ```
 
-### 问题 3: AI 偶尔返回非标准 JSON
+### Bug 2: AI 分析返回 400 错误
 
-**现象**: JSON.parse 报错
+**现象**: 点击 AI 分析按钮显示 "Request failed with status code 400"
 
-**解决**: 使用正则提取 JSON 部分 + 设置 fallback 默认值
+**原因**: 前端发送 `{ code }`，但后端期望 `{ stockCode }`
+
+**解决** (frontend/src/services/api.ts):
+```typescript
+// 修改前
+const response = await api.post('/analyze', { code, stockData });
+
+// 修改后
+const response = await api.post('/analyze', { stockCode: code, stockData });
+```
+
+### Bug 3: 数据库表名不匹配
+
+**现象**: 历史记录保存失败，提示表不存在
+
+**原因**: schema.sql 定义表名为 `stock_analysis`，但代码使用 `analysis_history`
+
+**解决** (backend/src/services/supabase.js):
+```javascript
+// 修改前
+.from('analysis_history')
+
+// 修改后
+.from('stock_analysis')
+```
+
+### Bug 4: CORS 跨域错误
+
+**现象**: 前端无法连接后端，浏览器报 CORS 错误
+
+**原因**: Render 自动生成的域名与配置中的域名不匹配
+
+**解决** (backend/src/index.js):
+```javascript
+const allowedOrigins = [
+  'http://localhost:5173',
+  'https://ai-stock-analysis-frontend.onrender.com',
+  'https://ai-stock-analysis-frontend-ib3w.onrender.com',  // 添加实际域名
+  process.env.CORS_ORIGIN
+].filter(Boolean);
+```
+
+### Bug 5: Supabase Key 格式错误
+
+**现象**: 数据库连接报错 "invalid header value"
+
+**原因**: 环境变量中的 SUPABASE_ANON_KEY 包含换行符
+
+**解决** (backend/src/services/supabase.js):
+```javascript
+const supabaseKey = (process.env.SUPABASE_ANON_KEY || '').replace(/\s+/g, '');
+```
 
 ---
 
@@ -126,8 +171,8 @@ const data = iconv.decode(response.data, 'GBK');
 ### 1. 克隆项目
 
 ```bash
-git clone https://github.com/yourusername/ai-stock-analysis.git
-cd ai-stock-analysis
+git clone https://github.com/Konstiney/AI-Stock-Analysis-Dashboard.git
+cd AI-Stock-Analysis-Dashboard
 ```
 
 ### 2. 安装依赖
@@ -144,44 +189,163 @@ npm install
 
 ### 3. 配置环境变量
 
-```bash
-cp .env.example .env
-# 编辑 .env 填入你的 API Key
+**backend/.env**:
+```env
+# DeepSeek API
+DEEPSEEK_API_KEY=your-deepseek-api-key
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+
+# Supabase (可选，用于历史记录)
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your-anon-key
+
+# 服务器配置
+PORT=3007
+CORS_ORIGIN=http://localhost:5173
+```
+
+**frontend/.env**:
+```env
+VITE_API_URL=/api
 ```
 
 ### 4. 启动服务
 
 ```bash
-# 后端 (端口 3000)
+# 后端 (端口 3007)
 cd backend
-npm run dev
+npm start
 
 # 前端 (端口 5173)
 cd frontend
 npm run dev
 ```
 
+访问 http://localhost:5173
+
+---
+
+## 🌐 Render.com 部署
+
+### 使用 Blueprint 部署（推荐）
+
+1. 访问 https://dashboard.render.com
+2. 点击 **New +** → **Blueprint**
+3. 连接 GitHub 仓库 `Konstiney/AI-Stock-Analysis-Dashboard`
+4. Render 会自动读取 `render.yaml` 配置
+
+### 环境变量配置
+
+部署后需要在 Dashboard 中设置以下变量：
+
+**后端服务 (ai-stock-analysis-api)**:
+```
+DEEPSEEK_API_KEY=your-deepseek-api-key
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your-anon-key
+CORS_ORIGIN=https://your-frontend.onrender.com
+```
+
+**前端服务**: 无需额外配置，VITE_API_URL 已在 render.yaml 中设置
+
+### 数据库设置
+
+1. 在 [Supabase](https://supabase.com) 创建项目
+2. 打开 SQL Editor，执行 `database/schema.sql`
+3. 获取 Project URL 和 Anon Key，填入 Render 环境变量
+
 ---
 
 ## 📁 项目结构
 
 ```
-├── backend/           # Express 后端
-│   ├── server.js      # 主服务入口
-│   └── package.json
-├── frontend/          # React 前端
+├── backend/                 # Express 后端
 │   ├── src/
-│   │   ├── components/  # UI 组件
-│   │   ├── services/    # API 服务
-│   │   ├── styles/      # 玻璃拟态样式
-│   │   └── App.tsx      # 主应用
+│   │   ├── index.js        # 服务入口
+│   │   ├── routes/         # API 路由
+│   │   │   ├── stock.js    # 股票数据接口
+│   │   │   ├── analyze.js  # AI 分析接口
+│   │   │   └── history.js  # 历史记录接口
+│   │   └── services/       # 业务逻辑
+│   │       ├── sinaStock.js    # 新浪财经 API
+│   │       ├── deepseek.js     # DeepSeek AI
+│   │       └── supabase.js     # 数据库操作
 │   └── package.json
-├── database/          # 数据库脚本
-│   ├── schema.sql     # 建表 SQL
-│   └── setup-guide.md
-├── prd/               # 需求文档
-├── design/            # 设计文档
-└── render.yaml        # Render 部署配置
+├── frontend/                # React 前端
+│   ├── src/
+│   │   ├── App.tsx         # 主应用
+│   │   ├── components/     # UI 组件
+│   │   │   ├── SearchBar.tsx
+│   │   │   ├── StockCard.tsx
+│   │   │   ├── AIAnalysisCard.tsx
+│   │   │   └── HistoryList.tsx
+│   │   └── services/api.ts # API 客户端
+│   └── package.json
+├── database/                # 数据库脚本
+│   └── schema.sql          # 建表 SQL
+├── prd/                     # 需求文档
+│   └── 计划PRD.md
+├── render.yaml              # Render 部署配置
+└── README.md                # 本文件
+```
+
+---
+
+## 📊 API 接口
+
+| 方法 | 端点 | 描述 | 参数 |
+|------|------|------|------|
+| GET | /api/stock/:code | 获取股票数据 | code: 股票代码 |
+| POST | /api/analyze | AI 分析股票 | {stockCode, stockData} |
+| GET | /api/history | 获取历史记录 | limit: 数量 |
+| POST | /api/history | 保存分析记录 | 分析数据 |
+| GET | /api/health | 健康检查 | - |
+
+### 接口示例
+
+**获取股票数据**:
+```bash
+GET /api/stock/000001
+```
+
+响应:
+```json
+{
+  "success": true,
+  "data": {
+    "code": "000001",
+    "name": "平安银行",
+    "price": 10.86,
+    "change": -0.13,
+    "changePercent": -1.18,
+    "volume": 85638157
+  }
+}
+```
+
+**AI 分析**:
+```bash
+POST /api/analyze
+Content-Type: application/json
+
+{
+  "stockCode": "000001",
+  "stockData": { ... }
+}
+```
+
+响应:
+```json
+{
+  "success": true,
+  "data": {
+    "summary": "平安银行今日股价小幅下跌...",
+    "sentiment": "Neutral",
+    "risk_level": "Medium",
+    "reasoning": "股价下跌1.18%，成交量8563万手..."
+  }
+}
 ```
 
 ---
@@ -204,19 +368,32 @@ border-radius: 16px;
 background: linear-gradient(90deg, #f093fb 0%, #f5576c 100%);
 ```
 
+### 颜色标识
+
+| 状态 | 颜色 |
+|------|------|
+| 上涨 | #52c41a (绿色) |
+| 下跌 | #f5222d (红色) |
+| 看涨 Bullish | #cf1322 |
+| 看跌 Bearish | #389e0d |
+| 中性 Neutral | #8c8c8c |
+
 ---
 
-## 📝 API 接口
+## ⚠️ 注意事项
 
-| 方法 | 端点 | 描述 |
-|------|------|------|
-| GET | /api/stock/:code | 获取股票数据 |
-| POST | /api/analyze | AI 分析股票 |
-| GET | /api/history | 获取历史记录 |
-| POST | /api/history | 保存分析记录 |
+1. **Render 免费版限制**: 服务 15 分钟无活动后会休眠，首次访问需等待 30-60 秒唤醒
+2. **DeepSeek API**: 需要自行申请 API Key
+3. **Supabase 免费版**: 数据库 500MB 限制，RLS 策略已配置允许匿名访问
+4. **新浪财经 API**: 免费但可能不稳定，已添加 GBK 编码解码处理
 
 ---
 
 ## 📄 许可证
 
 MIT License
+
+---
+
+**项目版本**: v1.0  
+**最后更新**: 2026-05-18
